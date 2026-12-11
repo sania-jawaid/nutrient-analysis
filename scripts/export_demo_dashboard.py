@@ -43,7 +43,10 @@ def build_payload(root=ROOT):
     manifest = payload['readiness_manifest']
     payload['provenance'] = {'summary': payload['provenance']['summary']}
     payload['readiness_manifest'] = {k:v for k,v in manifest.items() if k not in ['source_sha256','measured_image_sha256','tokenizer_assets']}
-    bundle = read_json('data/part2_cache/layoutlm_bio/latest_test_bundle.json')
+    bundle_path = root / 'data/part2_cache/layoutlm_bio/latest_test_bundle.json'
+    if not bundle_path.is_file():
+        bundle_path = root.parent / 'nutrition_extraction_solution/data/part2_cache/layoutlm_bio/latest_test_bundle.json'
+    bundle = json.loads(bundle_path.read_text(encoding='utf-8'))
     payload['seeded'] = {k:bundle[k] for k in ['fine_grained_metrics','coarse_model_metrics','coarse_rule_metrics']}
     summary_path = root/'outputs/full_cohort_bio/summary.json'
     payload['cohort'] = read_json('outputs/full_cohort_bio/summary.json') if summary_path.exists() else None

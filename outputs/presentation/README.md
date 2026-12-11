@@ -9,6 +9,8 @@
 
 Open [nutrition_dashboard_demo.html](nutrition_dashboard_demo.html) in a modern desktop browser. It is a single self-contained file: copy it to another computer, email it, or carry it on a USB drive. No Python, Streamlit server, internet connection or model weights are required. The existing file is **6,818,537 bytes**; it is not a byte-for-byte duplicate of Dashboard2.
 
+For the newly added product-nutrient availability, distribution, category, relationship and review-flag views, open the companion [nutrient_analysis_dashboard.html](nutrient_analysis_dashboard.html). It is a separate offline snapshot built from the saved 50K sample; it does not claim that product metadata is image-level ground truth.
+
 ## Presentation controls
 - Use the sidebar or Previous / Next buttons to move between seven sections.
 - Use left/right arrow keys to navigate, Presentation mode to hide the sidebar, and Esc to restore it.

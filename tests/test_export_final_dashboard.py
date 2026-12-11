@@ -20,6 +20,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.environ.get("NUTRITION_DATA_DIR", str(ROOT / "data")))
+if not DATA_DIR.exists() and (ROOT.parent / "nutrition_extraction_solution" / "data").exists():
+    DATA_DIR = ROOT.parent / "nutrition_extraction_solution" / "data"
 SPEC = importlib.util.spec_from_file_location("export_dashboard2", ROOT / "scripts/export_final_dashboard.py")
 exporter = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(exporter)
@@ -163,12 +165,25 @@ def test_overview_missingness_numeric_flags_and_full_large_correlation(artifact)
         assert [p["layout"]["title"]["text"] for p in overview] == [
             "Country labels", "Category labels", "How often nutrient values are available"]
         nutrient_events = views["Nutrients"]
-        heatmaps = [e["spec"] for e in nutrient_events if e["kind"] == "plot"]
-        assert len(heatmaps) == 1 and heatmaps[0]["data"][0]["type"] == "heatmap"
-        assert len(heatmaps[0]["data"][0]["x"]) == len(data["distributions"][dataset])
-        assert heatmaps[0]["layout"]["height"] >= 650
-        assert heatmaps[0]["layout"]["coloraxis"]["cmin"] == -1
-        assert heatmaps[0]["layout"]["coloraxis"]["cmax"] == 1
+        plots = [e["spec"] for e in nutrient_events if e["kind"] == "plot"]
+        availability = [p for p in plots if p["layout"].get("title", {}).get("text") ==
+                "How often each nutrient is reported"]
+        assert len(availability) == 1
+        availability = availability[0]
+        assert availability["layout"]["yaxis"]["categoryorder"] == "array"
+        assert availability["layout"]["yaxis"]["categoryarray"] == availability["data"][0]["y"]
+        assert availability["layout"]["xaxis"]["range"] == [0, 100]
+        correlation = [p for p in plots if p["layout"].get("title", {}).get("text") ==
+                   "How nutrient values move together (Pearson correlation)"]
+        assert len(correlation) == 1 and correlation[0]["data"][0]["type"] == "heatmap"
+        assert len(correlation[0]["data"][0]["x"]) == len(data["distributions"][dataset])
+        assert correlation[0]["layout"]["height"] >= 650
+        assert correlation[0]["layout"]["coloraxis"]["cmin"] == -1
+        assert correlation[0]["layout"]["coloraxis"]["cmax"] == 1
+        assert any(p["layout"].get("title", {}).get("text") == "Products flagged by validation screen"
+               for p in plots)
+        assert any(e["kind"] == "heading" and e["text"] == "Nutrient relationships and category profiles"
+               for e in nutrient_events)
         quality = views["Data Quality"]
         assert len([e for e in quality if e["kind"] == "plot"]) == 1
         assert any({"negative", "iqr_outliers", "above_100g", "invalid_numeric"}.issubset(e.get("columns", [])) for e in quality)
@@ -234,8 +249,8 @@ def test_comparison_copy_and_scores_match_live_rendering_in_both_sources(artifac
             assert any(events[start:start + len(expected)] == expected for start in range(len(events)))
             text = json.dumps([e for e in events if e["kind"] != "json"], ensure_ascii=False)
             for phrase in ("How the Methods Were Compared", "Basic Nutrient Detection",
-                           "Detailed Nutrient Identification", "30 g", "serving-size group becomes BASIS",
-                           "not automatically a reference BASIS", "12 g", "Fat per100g",
+                           "Detailed Nutrient Identification", "30 g", "marked as <strong>BASIS</strong>",
+                           "not automatically marked as BASIS", "12 g", "Fat per100g",
                            "not a separately tagged reference phrase", "20 selected official-test images",
                            "correct span does not prove a correct number"):
                 assert phrase in text
@@ -249,7 +264,14 @@ def test_comparison_copy_and_scores_match_live_rendering_in_both_sources(artifac
 
 def test_images_are_inline_and_hashes_match_thumbnails(artifact):
     html, data, _ = artifact
-    assert len(data["images"]) >= 6
+    overlays = [event for source in data["bio"].values()
+                for example in source.get("examples", {}).values()
+                for event in example if event.get("kind") == "bio_overlay"]
+    assert len(overlays) >= 6
+    for overlay in overlays:
+        assert overlay["uri"].startswith("data:image/png;base64,")
+        encoded = base64.b64decode(overlay["uri"].split(",", 1)[1])
+        assert hashlib.sha256(encoded).hexdigest() == overlay["sha256"]
     for original_hash, image in data["images"].items():
         assert image["uri"].startswith("data:image/jpeg;base64,")
         assert image["original_sha256"] == original_hash
@@ -259,7 +281,7 @@ def test_images_are_inline_and_hashes_match_thumbnails(artifact):
     assert not re.search(r'<(?:script|img|link|iframe)\b[^>]*(?:src|href)\s*=\s*[\"\x27](?:https?:|file:|/)', html, re.I)
     assert "connect-src 'none'" in html
     assert "/*__PLOTLY__*/" not in html and "__DASHBOARD2_JSON__" not in html
-    assert "Bounding boxes · dataset gold vs cached predictions" in html
+    assert "Overlay PNG · SHA-256" in html and "bio-overlay-grid" in html
     assert '"kind":"bio_overlay"' in html
     assert "Both panels use the same supplied OCR word boxes" not in html
     assert "Dataset group = official train or test split" in html

@@ -1,5 +1,8 @@
 # Part 2 — Nutrition facts extraction from product images
 
+For a beginner-friendly, section-by-section explanation of the dataset loader,
+see the [dataset.py walkthrough](dataset_walkthrough.md).
+
 > **Current module guide — 2026-10-30.** Read the [project workflow](../README.md#current-workflow--documentation-verified-2026-10-30)
 > first for the 50K sample / full 4,881,991-row snapshot / 3,075 matched cohort /
 > 3,083 annotation inventory distinction. Original app, source code, notebooks,

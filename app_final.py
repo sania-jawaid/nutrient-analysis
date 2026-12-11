@@ -16,13 +16,17 @@ import plotly.express as px
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("NUTRITION_DATA_DIR", str(ROOT / "data")))
+DEFAULT_DATA_DIR = ROOT / "data"
+if not DEFAULT_DATA_DIR.exists() and (ROOT.parent / "nutrition_extraction_solution" / "data").exists():
+    DEFAULT_DATA_DIR = ROOT.parent / "nutrition_extraction_solution" / "data"
+DATA_DIR = Path(os.environ.get("NUTRITION_DATA_DIR", str(DEFAULT_DATA_DIR))).resolve()
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from nutrition_extraction.dashboard_data import filter_products, label_set, numeric_modes
 from nutrition_extraction.linked_data import annotation_preview, load_linked, products_for_eda
 from nutrition_extraction.bio_visualization import CAVEAT, comparison_overlays, resolve_cached_image
+from nutrition_extraction.nutrient_analysis import category_profiles, nutrient_availability, nutrient_relationships
 
 LINKED = ROOT / "outputs/part1_part2_integration"
 FULL = ROOT / "outputs/full_cohort_bio"
@@ -363,7 +367,124 @@ def render_nutrients(frame):
         st.caption("Each pair uses rows with both values present (at least three pairs). Different cells may use different rows. "
                    "A blank cell means there is not enough usable variation or data to calculate it.")
     st.info("How this helps Part 2: these findings help check whether values extracted from packaging are plausible and comparable. They do not directly improve BIO tagging or prove model accuracy; that needs separate annotated-image evaluation.")
+    render_nutrient_relationships(frame)
     render_sample_nutrient_examples()
+
+
+def render_nutrient_relationships(frame):
+    """Display requested composition, category-availability, and QA analyses."""
+    st.header("Nutrient relationships and category profiles")
+    st.caption("Exploratory checks use finite stored product values. They flag records for review; they do not alter data or verify image/package truth.")
+    tolerance = st.number_input("Sugar-over-carbohydrate rounding tolerance (g/100 g)",
+                                min_value=0.0, max_value=2.0, value=0.1, step=0.05,
+                                help="Only flag sugars above carbohydrates + this tolerance.")
+    records, checks = nutrient_relationships(frame, sugar_rounding_tolerance_g=tolerance)
+    overall, by_category = nutrient_availability(frame)
+    profiles = category_profiles(frame)
+
+    if not overall.empty:
+        st.subheader("Nutrient availability")
+        st.caption("Percent of product rows with a finite numeric value. Blank/invalid values are unknown, not zero.")
+        availability = overall.sort_values("reporting_percent")
+        availability_fig = px.bar(availability, x="reporting_percent", y="field", orientation="h",
+                      hover_data=["reported", "products"], range_x=[0, 100],
+                      labels={"reporting_percent": "Products reporting (%)", "field": "Nutrient field"},
+                      title="How often each nutrient is reported")
+        # Set the ordering explicitly so Streamlit and the offline Plotly renderer
+        # show the same highest-coverage fields at the top across Plotly versions.
+        availability_fig.update_yaxes(categoryorder="array", categoryarray=availability["field"].tolist())
+        chart(availability_fig, height=max(450, 22 * len(availability)))
+        micronutrients = overall.loc[overall["field"].str.startswith(("vitamin-", "calcium_", "iron_", "potassium_"))]
+        if not micronutrients.empty:
+            st.subheader("Vitamin and mineral reporting by category")
+            st.caption("Top categories by product count; a product may have several categories. Small groups are omitted.")
+            if not by_category.empty:
+                micro = by_category.loc[by_category["field"].isin(set(micronutrients["field"]))]
+                pivot = micro.pivot(index="category", columns="field", values="reporting_percent")
+                if not pivot.empty:
+                    chart(px.imshow(pivot, aspect="auto", zmin=0, zmax=100, text_auto=".0f",
+                                    color_continuous_scale="YlGnBu",
+                                    labels={"x": "Micronutrient", "y": "Food category", "color": "Reporting (%)"},
+                                    title="Micronutrient availability by food category"),
+                          height=max(450, 32 * len(pivot)))
+                    st.caption("Each cell uses that category's product count as its denominator. Multi-category products count in each assigned category.")
+                    table(micro.sort_values(["field", "reporting_percent"], ascending=[True, False]))
+                else:
+                    st.info("No category/micronutrient cells met the minimum support threshold.")
+            else:
+                st.info("Category labels or micronutrient values are not available in this dataset.")
+
+    display_records = records
+    if len(records) > 10_000:
+        display_records = records.sample(n=10_000, random_state=42)
+        st.caption("Scatter plots display a reproducible 10,000-record sample for responsiveness; flag counts and category summaries use all selected rows.")
+    pairs = [
+        ("carbohydrates_100g", "sugars_100g", "Sugars vs carbohydrates · g/100 g"),
+        ("sodium_100g", "salt_100g", "Reported salt vs sodium · g/100 g"),
+        ("estimated_energy_kcal_100g", "energy-kcal_100g", "Macro-estimated vs reported energy · kcal/100 g"),
+    ]
+    for x_name, y_name, title in pairs:
+        if x_name not in records or y_name not in records:
+            continue
+        pair = display_records[[x_name, y_name]].dropna()
+        if pair.empty:
+            continue
+        st.subheader(title)
+        hover = [column for column in ["code", "product_name"] if column in records]
+        if x_name == "sodium_100g":
+            fig = px.scatter(display_records, x=x_name, y=y_name, hover_data=hover)
+            maximum = float(max(pair[x_name].max(), pair[y_name].max() / 2.5))
+            fig.add_scatter(x=[0, maximum], y=[0, maximum * 2.5], mode="lines", name="Salt ≈ sodium × 2.5")
+            st.caption("Reference line uses the conventional approximate salt-equivalent factor (2.5× sodium). It is a screening guide, not exact equality for every record.")
+        elif x_name == "estimated_energy_kcal_100g":
+            fig = px.scatter(display_records, x=x_name, y=y_name, hover_data=hover)
+            maximum = float(max(pair[x_name].max(), pair[y_name].max()))
+            fig.add_scatter(x=[0, maximum], y=[0, maximum], mode="lines", name="Equal estimated/reported")
+            st.caption("Estimated energy uses 9×fat + 4×carbohydrates + 4×protein. It is approximate; fiber, polyols, alcohol, conventions, rounding, and bad units can explain differences.")
+        else:
+            fig = px.scatter(display_records, x=x_name, y=y_name, hover_data=hover,
+                             color=display_records["sugars_exceed_carbohydrates"].map({True: "Flagged", False: "Within tolerance"}),
+                             labels={"color": "Sugar check"})
+            maximum = float(pair[x_name].max())
+            fig.add_scatter(x=[0, maximum], y=[0, maximum], mode="lines", name="Sugars = carbohydrates")
+            st.caption(f"Records are flagged only when sugars exceed carbohydrates by more than {tolerance:g} g/100 g. This tolerance allows small rounding differences; sugars are a subset of carbohydrates.")
+        fig.update_layout(title=title)
+        chart(fig)
+
+    if records["saturated_fat_fraction"].notna().any():
+        st.subheader("Saturated fat as a share of total fat")
+        chart(px.histogram(display_records.loc[display_records["saturated_fat_fraction"].notna()],
+                           x="saturated_fat_fraction", nbins=35,
+                           labels={"saturated_fat_fraction": "Saturated fat ÷ total fat"},
+                           title="Distribution of saturated-fat proportion"))
+        st.caption("Ratios are computed only where total fat is positive. Ratios above 1 are separately flagged; no values are clipped.")
+
+    if not profiles.empty:
+        st.subheader("Macronutrient profiles by category")
+        medians = profiles.pivot(index="category", columns="field", values="median")
+        if not medians.empty:
+            chart(px.imshow(medians, aspect="auto", text_auto=".1f", color_continuous_scale="YlOrRd",
+                            labels={"x": "Nutrient · median g/100 g", "y": "Food category", "color": "Median"},
+                            title="Median macronutrients by category"), height=max(400, 34 * len(medians)))
+            chart(px.bar(profiles, x="category", y="mean", color="field", barmode="group",
+                         hover_data=["reported", "products"], title="Mean macronutrients by category",
+                         labels={"mean": "Mean g/100 g", "category": "Category", "field": "Nutrient"}), height=500)
+            st.caption("Categories are multi-label and may overlap. Means are sensitive to extremes; compare medians and support.")
+
+    st.subheader("Nutritional validation flags")
+    chart(px.bar(checks, x="flagged_products", y="check", orientation="h",
+                 hover_data=["eligible_products", "flagged_percent_of_eligible", "rule"],
+                 title="Products flagged by validation screen",
+                 labels={"flagged_products": "Flagged products", "check": "Review check"}),
+          height=max(300, 58 * len(checks)))
+    table(checks, {"check": "Check", "flagged_products": "Flagged products",
+                   "eligible_products": "Eligible products", "flagged_percent_of_eligible": "Flagged (%)", "rule": "Screening rule"})
+    flagged = records.loc[records["any_validation_flag"]]
+    st.caption("Flags are screening rules—not proven errors, regulatory judgments, or instructions to repair records. Eligible counts exclude rows without the fields required for a check.")
+    if not flagged.empty:
+        table(flagged.head(500))
+        st.download_button("Download flagged records", flagged.to_csv(index=False).encode("utf-8"),
+                           file_name="nutrition_validation_flags.csv", mime="text/csv")
 
 
 def quality_tables(frame):

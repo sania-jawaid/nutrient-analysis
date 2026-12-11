@@ -15,6 +15,8 @@ A Content Security Policy explicitly blocks network connections and remote asset
 The HTML embeds Plotly, charts and saved results in one file. It includes all
 nutrient/chart-type variants and cached image examples; only the selected plots
 are displayed at a time. The exact file size can change whenever it is regenerated.
+The focused product-level coverage, category, relationship and validation review
+views are also available as the separate offline [nutrient-analysis snapshot](../outputs/presentation/nutrient_analysis_dashboard.html).
 
 ## Source fidelity
 

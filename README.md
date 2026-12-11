@@ -1,5 +1,13 @@
 # Product Nutrition Facts Extraction — Reproducible Prototype
 
+New to the code? Start with the [simple source-code guide](SOURCE_CODE_GUIDE.md),
+which explains the app entry points and each first-party source module.
+For a visual overview of the complete solution, see the
+[nutrition analysis pipeline](SOLUTION_PIPELINE.md) or its
+[PNG image](solution_pipeline.png).
+For a step-by-step explanation of the project's EDA, Part 2 preprocessing audit,
+plots, findings, and remaining work, see the [EDA and preprocessing guide](EDA_STEP_BY_STEP_GUIDE.md).
+
 > **Assessment note:** The included EDA notebooks use a 50,000-row sample from the Open Food Facts English compressed TSV export. Results describe only this top-of-file sample; the live export changes. Product-level metadata is not image-grounded model truth.
 
 ## Current workflow — documentation verified 2026-10-30

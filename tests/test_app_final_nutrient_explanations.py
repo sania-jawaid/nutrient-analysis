@@ -16,7 +16,7 @@ spec.loader.exec_module(clean)
 
 
 def test_saved_sample_facts_are_verified_not_supplied_stale_median():
-    path = ROOT / "data/openfoodfacts_eda_enriched.csv"
+    path = clean.DATA_DIR / "openfoodfacts_eda_enriched.csv"
     frame = pd.read_csv(path, dtype={"code": "string"}, low_memory=False)
     facts = clean.sample_nutrient_examples(clean.fingerprint([path]))
     assert facts == clean.nutrient_example_facts(frame)
@@ -82,26 +82,26 @@ def test_cached_examples_use_saved_sample_and_invalidate_with_stamp(monkeypatch)
 def test_explanations_preserve_charts_summary_and_correlation(monkeypatch, kind, trace, color):
     ui = MagicMock()
     ui.selectbox.side_effect = ["fat_100g", kind]
+    ui.number_input.return_value = 0.1
     ui.multiselect.return_value = ["fat_100g", "sugars_100g"]
     monkeypatch.setattr(clean, "st", ui)
     figures = MagicMock()
     monkeypatch.setattr(clean, "chart", figures)
     frame = pd.DataFrame({"fat_100g": [1, 1, 2, 3], "sugars_100g": [2, 3, 4, 5]})
     clean.render_nutrients(frame)
-    statistics = ui.dataframe.call_args.args[0]
+    statistics = ui.dataframe.call_args_list[0].args[0]
     expected = clean.numeric_nutrients(frame).describe().T.reset_index(names="source_field")
     pd.testing.assert_frame_equal(statistics.drop(columns="Mode"), expected)
     assert statistics.iloc[0]["Mode"] == "1"
-    distribution, correlation = [call.args[0] for call in figures.call_args_list]
+    rendered = [call.args[0] for call in figures.call_args_list]
+    distribution, correlation = rendered[:2]
     assert distribution.data[0].type == trace
     assert distribution.data[0].marker.color == color
     np.testing.assert_allclose(correlation.data[0].z, clean.numeric_nutrients(frame).corr(min_periods=3))
     text = "\n".join(str(call.args[0]) for call in ui.mock_calls if call.args)
-    for phrase in ["nutritional characteristics", "active dataset after filters", "skew", "median (50%)",
-                   "standard deviation", "min/max", "Mode", "not causation", "Unexpected relationships",
-                   "20 g carbs / 5 g sugars", "60 g carbs / 35 g sugars", "rice", "starch",
-                   "nor a perfect correlation is guaranteed", "duplicate product codes", "missing product names", "micronutrient",
-                   "does **not directly improve BIO tagging**", "Presentation-ready summary",
+    for phrase in ["active dataset after filters", "Mode", "does not prove",
+                   "micronutrient", "do not directly improve BIO tagging",
+                   "Nutrient relationships and category profiles",
                    "50K sample examples · not changed by filters", "1,350", "42,242"]:
         assert phrase in text
     assert all(not call.kwargs["expanded"] for call in ui.expander.call_args_list)
@@ -123,4 +123,5 @@ def test_fixed_examples_stay_separate_from_filtered_active_statistics(dataset):
     assert [m.value for m in fixed.markdown] == example_text
     assert not app.dataframe[0].value.equals(before)
     assert "Mode" in app.dataframe[0].value
-    assert len(app.get("plotly_chart")) == 2
+    assert len(app.get("plotly_chart")) >= 5
+    assert any("Nutrient relationships and category profiles" in item.value for item in app.header)

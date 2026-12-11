@@ -77,6 +77,13 @@ class Recorder:
     def subheader(self, text):
         self.emit("heading", text=str(text))
 
+    def header(self, text):
+        self.emit("heading", text=str(text))
+
+    def number_input(self, label, min_value=None, max_value=None, value=None, step=None, **kwargs):
+        self.emit("static_control", label=str(label), value=value)
+        return value
+
     def metric(self, label, value):
         self.emit("metric", label=str(label), value=str(value))
 
@@ -151,7 +158,11 @@ class Recorder:
             return
         source = Path(path).resolve()
         import os
-        data_root = Path(os.environ.get("NUTRITION_DATA_DIR", str(self.root / "data"))).resolve()
+        default_data_root = self.root / "data"
+        sibling_data_root = self.root.parent / "nutrition_extraction_solution" / "data"
+        if not default_data_root.exists() and sibling_data_root.exists():
+            default_data_root = sibling_data_root
+        data_root = Path(os.environ.get("NUTRITION_DATA_DIR", str(default_data_root))).resolve()
         if not any(source.is_relative_to(base) for base in (self.root.resolve(), data_root)):
             raise ValueError("Refusing an image outside the project")
         original_digest = file_sha256(source)
@@ -293,8 +304,14 @@ def build_payload(root=ROOT):
             payload["bio"][source_key]["intro"] += recorder.capture(app.render_bio, inventory, summary, rows, bundle)
 
     for key in sorted(all_original_keys):
-        payload["originals"][key] = recorder.capture(original_renderer, inventory, "offline_original",
-                                                     choices={"offline_original_image": key})
+        events = recorder.capture(original_renderer, inventory, "offline_original",
+                                  choices={"offline_original_image": key})
+        row = inventory.loc[inventory["image_key"].eq(key)].iloc[0]
+        image_path = app.resolve_cached_image(row.to_dict(), app.DATA_DIR, root)
+        if image_path is not None:
+            recorder.image(image_path)
+            events.extend(recorder.events[-1:])
+        payload["originals"][key] = events
 
     for index, (dataset, frame) in enumerate(zip(app.DATASETS, frames)):
         dataset_key = str(index)

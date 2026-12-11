@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,10 @@ import streamlit as st
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
+DEFAULT_DATA_DIR = ROOT / "data"
+if not DEFAULT_DATA_DIR.exists() and (ROOT.parent / "nutrition_extraction_solution" / "data").exists():
+    DEFAULT_DATA_DIR = ROOT.parent / "nutrition_extraction_solution" / "data"
+DATA_DIR = Path(os.environ.get("NUTRITION_DATA_DIR", str(DEFAULT_DATA_DIR))).resolve()
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
@@ -22,6 +27,7 @@ if str(SRC) not in sys.path:
 from nutrition_extraction.eda import NUTRITION_PATTERN, _nonempty, analyze_export, nutrition_statistics  # noqa: E402
 from nutrition_extraction.linked_data import load_linked, products_for_eda, linked_product, annotation_preview, MATCHED
 from nutrition_extraction.dashboard_data import filter_products, merged_image_products, with_image_links, annotation_rows, label_support, numeric_modes
+from nutrition_extraction.nutrient_analysis import category_profiles, nutrient_availability, nutrient_relationships
 
 LINKED_DIR = ROOT / "outputs" / "part1_part2_integration"
 COMMON_SECTION = "Part 1 + Part 2: Common product subset"
@@ -289,8 +295,8 @@ with st.sidebar:
     section_names = SECTION_NAMES
     active_section = st.radio("Navigate dashboard", section_names, index=0)
     st.divider()
-    enriched_path = ROOT / "data" / "openfoodfacts_eda_enriched.csv"
-    original_path = ROOT / "data" / "openfoodfacts_sample.csv"
+    enriched_path = DATA_DIR / "openfoodfacts_eda_enriched.csv"
+    original_path = DATA_DIR / "openfoodfacts_sample.csv"
     common_count_label = "matched products"
     common_provenance_path = LINKED_DIR / "provenance.json"
     if common_provenance_path.exists():
@@ -364,7 +370,7 @@ nutrition_image_mask = stats["nutrition_image_mask"]
 selected_targets = stats["selected_targets"]
 target_mask = stats["target_mask"]
 candidate_mask = stats["candidate_mask"]
-verified_path = ROOT / "data" / "evaluation" / "gold_records.jsonl"
+verified_path = DATA_DIR / "evaluation" / "gold_records.jsonl"
 verified_n = sum(1 for line in verified_path.read_text(encoding="utf-8").splitlines() if line.strip()) if verified_path.exists() else 0
 
 # ── Summary ribbon ─────────────────────────────────────────────────────────
@@ -530,6 +536,101 @@ if active_section == "Data Overview":
         fig.update_layout(**plot_layout(230), coloraxis_showscale=False, yaxis_title="")
         st.plotly_chart(fig, width="stretch")
 
+def render_nutrient_relationships(frame: pd.DataFrame) -> None:
+    """Show exploratory nutrient consistency and category-reporting analyses."""
+    st.subheader("Nutrient relationships and category profiles")
+    st.caption("Screening checks use stored finite values; they do not correct records or verify package/image identity.")
+    tolerance = st.number_input("Sugar-over-carbohydrate rounding tolerance (g/100 g)",
+                                min_value=0.0, max_value=2.0, value=0.1, step=0.05,
+                                help="Only flag sugars above carbohydrates plus this tolerance.")
+    records, checks = nutrient_relationships(frame, sugar_rounding_tolerance_g=tolerance)
+    overall, by_category = nutrient_availability(frame)
+    profiles = category_profiles(frame)
+    if not overall.empty:
+        availability = overall.sort_values("reporting_percent")
+        fig = px.bar(availability, x="reporting_percent", y="field", orientation="h", range_x=[0, 100],
+                     hover_data=["reported", "products"], title="Product reporting by nutrient (%)",
+                     labels={"reporting_percent": "Products reporting (%)", "field": "Nutrient"})
+        fig.update_layout(**plot_layout(max(420, len(availability) * 20)))
+        st.plotly_chart(fig, width="stretch")
+        micro = overall.loc[overall["field"].str.startswith(("vitamin-", "calcium_", "iron_", "potassium_"))]
+        if not micro.empty and not by_category.empty:
+            micro_by_category = by_category.loc[by_category["field"].isin(set(micro["field"]))]
+            pivot = micro_by_category.pivot(index="category", columns="field", values="reporting_percent")
+            if not pivot.empty:
+                fig = px.imshow(pivot, aspect="auto", zmin=0, zmax=100, text_auto=".0f",
+                                color_continuous_scale="YlGnBu",
+                                labels={"x": "Micronutrient", "y": "Food category", "color": "Reporting (%)"},
+                                title="Vitamin and mineral availability by category")
+                fig.update_layout(**plot_layout(max(430, len(pivot) * 28)))
+                st.plotly_chart(fig, width="stretch")
+                st.caption("Top supported categories only. Multi-category products count in each assigned category; percentages use that category's unique products as denominator.")
+
+    hover = [column for column in ("code", "product_name") if column in records]
+    for x_name, y_name, title in [
+        ("carbohydrates_100g", "sugars_100g", "Sugars vs carbohydrates · g/100 g"),
+        ("sodium_100g", "salt_100g", "Salt vs sodium · g/100 g"),
+        ("estimated_energy_kcal_100g", "energy-kcal_100g", "Estimated vs reported energy · kcal/100 g"),
+    ]:
+        pair = records[[x_name, y_name]].dropna()
+        if pair.empty:
+            continue
+        if x_name == "sodium_100g":
+            fig = px.scatter(records, x=x_name, y=y_name, hover_data=hover)
+            maximum = float(max(pair[x_name].max(), pair[y_name].max() / 2.5))
+            fig.add_scatter(x=[0, maximum], y=[0, maximum * 2.5], mode="lines", name="Salt ≈ sodium × 2.5")
+            st.caption("Approximate conversion reference, not exact equality for every product.")
+        elif x_name == "estimated_energy_kcal_100g":
+            fig = px.scatter(records, x=x_name, y=y_name, hover_data=hover)
+            maximum = float(max(pair[x_name].max(), pair[y_name].max()))
+            fig.add_scatter(x=[0, maximum], y=[0, maximum], mode="lines", name="Equal values")
+            st.caption("Estimated energy is 9×fat + 4×carbohydrates + 4×protein. It is approximate; other energy sources and label conventions can cause differences.")
+        else:
+            fig = px.scatter(records, x=x_name, y=y_name, hover_data=hover,
+                             color=display_records["sugars_exceed_carbohydrates"].map({True: "Flagged", False: "Within tolerance"}),
+                             labels={"color": "Sugar check"})
+            maximum = float(pair[x_name].max())
+            fig.add_scatter(x=[0, maximum], y=[0, maximum], mode="lines", name="Sugars = carbohydrates")
+            st.caption(f"Sugar flag requires sugars > carbohydrates + {tolerance:g} g/100 g; the tolerance allows small rounding differences.")
+        fig.update_layout(**plot_layout(390), title=title)
+        st.plotly_chart(fig, width="stretch")
+
+    if records["saturated_fat_fraction"].notna().any():
+        fig = px.histogram(records, x="saturated_fat_fraction", nbins=35,
+                           title="Saturated fat ÷ total fat (positive-fat products)",
+                           labels={"saturated_fat_fraction": "Saturated fat share"})
+        fig.update_layout(**plot_layout(340))
+        st.plotly_chart(fig, width="stretch")
+    if not profiles.empty:
+        medians = profiles.pivot(index="category", columns="field", values="median")
+        fig = px.imshow(medians, aspect="auto", text_auto=".1f", color_continuous_scale="YlOrRd",
+                        labels={"x": "Nutrient median · g/100 g", "y": "Food category", "color": "Median"},
+                        title="Macronutrient medians by category")
+        fig.update_layout(**plot_layout(max(420, len(medians) * 30)))
+        st.plotly_chart(fig, width="stretch")
+        fig = px.bar(profiles, x="category", y="mean", color="field", barmode="group",
+                     hover_data=["reported", "products"], title="Mean macronutrients by category",
+                     labels={"mean": "Mean g/100 g", "category": "Category", "field": "Nutrient"})
+        fig.update_layout(**plot_layout(460))
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Categories are multi-label and may overlap. Means are sensitive to extreme values; category support and medians are shown for context.")
+
+    st.subheader("Validation screens · review flags, not proven errors")
+    fig = px.bar(checks, x="flagged_products", y="check", orientation="h",
+                 hover_data=["eligible_products", "flagged_percent_of_eligible", "rule"],
+                 labels={"flagged_products": "Flagged products", "check": "Screening check"},
+                 title="Count of products flagged by each rule")
+    fig.update_layout(**plot_layout(max(330, len(checks) * 56)))
+    st.plotly_chart(fig, width="stretch")
+    st.dataframe(checks, width="stretch", hide_index=True)
+    flagged = records.loc[records["any_validation_flag"]]
+    st.caption("Only eligible rows are in each check's denominator. No values are repaired or removed.")
+    if not flagged.empty:
+        st.dataframe(flagged.head(500), width="stretch", hide_index=True)
+        st.download_button("Download flagged product records", flagged.to_csv(index=False).encode("utf-8"),
+                           file_name="nutrition_validation_flags.csv", mime="text/csv")
+
+
 # ── Nutrients ──────────────────────────────────────────────────────────────
 if active_section == "Nutrients":
     st.subheader("Nutrient distribution explorer")
@@ -576,6 +677,8 @@ if active_section == "Nutrients":
         st.plotly_chart(fig, width="stretch")
     else:
         st.caption("Select at least two fields.")
+
+    render_nutrient_relationships(frame)
 
 # ── Data quality ────────────────────────────────────────────────────────────
 if active_section == "Data quality":
@@ -629,7 +732,7 @@ if active_section == "Images & alignment":
             fig.update_layout(**plot_layout(340), title="Audited nutrition-image dimensions", xaxis_title="Width (px)", yaxis_title="Height (px)")
             st.plotly_chart(fig, width="stretch")
             st.dataframe(audit.drop(columns=["image_url"], errors="ignore"), width="stretch", hide_index=True)
-    verified_image = ROOT / "data" / "manual_samples" / "241013128_nutrition.jpg"
+    verified_image = DATA_DIR / "manual_samples" / "241013128_nutrition.jpg"
     if verified_image.exists():
         st.subheader("Manually reviewed panel example")
         st.image(str(verified_image), caption="Product 241013128 · visually checked reference example", width=520)
@@ -638,7 +741,7 @@ if active_section == "Images & alignment":
         st.subheader("Manual alignment checks")
         st.dataframe(pd.read_csv(manual_log), width="stretch", hide_index=True)
         st.caption("Only explicitly documented visual checks count as verified; this is not an accuracy estimate.")
-    manual_gold_path = ROOT / "data" / "evaluation" / "gold_records.jsonl"
+    manual_gold_path = DATA_DIR / "evaluation" / "gold_records.jsonl"
     if manual_gold_path.exists():
         gold_records = [json.loads(line) for line in manual_gold_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         st.subheader("Manually transcribed record-level example")
@@ -922,7 +1025,7 @@ if active_section == "BIO Entity Tagging":
     def _cached_openfoodfacts_layoutlm():
         return load_pretrained_model(ROOT / MODEL_CACHE_DIR)
 
-    cached_bundle_path = ROOT / "data" / "part2_cache" / "layoutlm_bio" / "latest_test_bundle.json"
+    cached_bundle_path = DATA_DIR / "part2_cache" / "layoutlm_bio" / "latest_test_bundle.json"
     if cached_bundle_path.is_file() and "part2_bio_predictions" not in st.session_state:
         try:
             cached_bundle = json.loads(cached_bundle_path.read_text(encoding="utf-8"))
@@ -978,7 +1081,7 @@ if active_section == "BIO Entity Tagging":
         predictions = [
             predict_record(
                 sample_record, model=model, processor=processor, id2label=model_id2label,
-                cache_dir=ROOT / "data" / "part2_cache" / "layoutlm_bio",
+                cache_dir=DATA_DIR / "part2_cache" / "layoutlm_bio",
             )
             for sample_record in sample_records
         ]
@@ -1013,7 +1116,7 @@ if active_section == "BIO Entity Tagging":
             coarse_model_metrics=st.session_state["part2_bio_coarse_model_metrics"],
             coarse_rule_metrics=st.session_state["part2_bio_coarse_rule_metrics"],
             coarse_rule_labels=coarse_rules,
-            output_path=ROOT / "data" / "part2_cache" / "layoutlm_bio" / "latest_test_bundle.json",
+            output_path=DATA_DIR / "part2_cache" / "layoutlm_bio" / "latest_test_bundle.json",
         ))
 
     if st.button("Run seeded evaluation on up to 20 official test images", key="run_part2_bio_20", help="Uses the cached ONNX session when available; otherwise the loader enforces its resource safety check before opening weights."):
@@ -1028,8 +1131,8 @@ if active_section == "BIO Entity Tagging":
                     id2label=model_id2label,
                     sample_count=20,
                     seed=42,
-                    image_cache=ROOT / "data" / "part2_cache" / "images",
-                    inference_cache=ROOT / "data" / "part2_cache" / "layoutlm_bio",
+                    image_cache=DATA_DIR / "part2_cache" / "images",
+                    inference_cache=DATA_DIR / "part2_cache" / "layoutlm_bio",
                     min_available_ram_gb=0.75,
                 )
             if not evaluation["predictions"]:
@@ -1074,7 +1177,7 @@ if active_section == "BIO Entity Tagging":
                 model, processor, model_id2label, runtime_info = _cached_openfoodfacts_layoutlm()
                 dataset = HuggingFaceNutritionDataset(DatasetConfig(
                     split="test", subset_size=1, batch_size=1,
-                    image_cache=ROOT / "data" / "part2_cache" / "images",
+                    image_cache=DATA_DIR / "part2_cache" / "images",
                 ))
                 run_bio_predictions([dataset[0]])
             st.success(f"One-image inference completed with {runtime_info['runtime']}. Prediction cache is local.")
@@ -1105,7 +1208,7 @@ if active_section == "BIO Entity Tagging":
                     with st.spinner("Fetching and processing only test images 2–3, sequentially…"):
                         dataset = HuggingFaceNutritionDataset(DatasetConfig(
                             split="test", subset_size=3, batch_size=1,
-                            image_cache=ROOT / "data" / "part2_cache" / "images",
+                            image_cache=DATA_DIR / "part2_cache" / "images",
                         ))
                         model, processor, model_id2label, _ = _cached_openfoodfacts_layoutlm()
                         run_bio_predictions([*sample_records, dataset[1], dataset[2]])
@@ -1219,7 +1322,7 @@ if active_section == "BIO Entity Tagging":
             for sample_record, prediction in zip(sample_records[:10], predictions[:10]):
                 barcode = str(sample_record.get("barcode", ""))
                 try:
-                    reference = fetch_openfoodfacts_product(barcode, cache_dir=ROOT / "data" / "part2_cache" / "openfoodfacts_products")
+                    reference = fetch_openfoodfacts_product(barcode, cache_dir=DATA_DIR / "part2_cache" / "openfoodfacts_products")
                     decoded = prediction.get("structured_output")
                     if decoded is None:
                         from part2.layoutlm_bio import decode_bio_entities
@@ -1282,7 +1385,7 @@ if active_section == "BIO Entity Tagging":
         elif st.button("Run local EasyOCR + ONNX inference", key="run_part2_uploaded_inference"):
             try:
                 import hashlib
-                upload_dir = ROOT / "data" / "part2_cache" / "uploaded_images"
+                upload_dir = DATA_DIR / "part2_cache" / "uploaded_images"
                 upload_dir.mkdir(parents=True, exist_ok=True)
                 suffix = Path(uploaded_label_image.name).suffix.lower() or ".png"
                 upload_digest = hashlib.sha256(uploaded_label_image.getvalue()).hexdigest()
@@ -1294,9 +1397,9 @@ if active_section == "BIO Entity Tagging":
                     upload_result = predict_uploaded_image(
                         upload_path, model=model, processor=processor, id2label=model_id2label,
                         languages=("fr", "en"),
-                        cache_dir=ROOT / "data" / "part2_cache" / "layoutlm_bio",
+                        cache_dir=DATA_DIR / "part2_cache" / "layoutlm_bio",
                         easyocr_model_dir=ROOT / "models" / "easyocr",
-                        ocr_cache_dir=ROOT / "data" / "part2_cache" / "ocr",
+                        ocr_cache_dir=DATA_DIR / "part2_cache" / "ocr",
                     )
                 st.session_state["part2_bio_upload_result"] = upload_result
             except Exception as error:
